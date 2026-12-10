@@ -226,19 +226,24 @@
       overflow: visible;
     }
 
+    :is(#taskTable, #bulkTable) tbody tr,
+    [data-timeline-row] { --row-highlight: #5fe18b; }
+    :is(#taskTable, #bulkTable) tbody tr:not(:has(.sync-check:checked)),
+    [data-timeline-row].is-fixed { --row-highlight: var(--accent); }
+
     #taskTable tbody tr:focus-within, #bulkTable tbody tr:focus-within {
-      outline: 2px solid #5fe18b;
+      outline: 2px solid var(--row-highlight);
       outline-offset: -2px;
-      filter: drop-shadow(0 0 4px rgba(76, 220, 124, .45));
+      filter: drop-shadow(0 0 4px color-mix(in srgb, var(--row-highlight) 45%, transparent));
     }
     #taskTable tbody tr:focus-within > td, #bulkTable tbody tr:focus-within > td {
-      background-color: rgba(76, 220, 124, .16);
-      box-shadow: inset 0 2px 0 rgba(95, 225, 139, .7), inset 0 -2px 0 rgba(95, 225, 139, .7);
+      background-color: color-mix(in srgb, var(--row-highlight) 16%, transparent);
+      box-shadow: inset 0 2px 0 color-mix(in srgb, var(--row-highlight) 70%, transparent), inset 0 -2px 0 color-mix(in srgb, var(--row-highlight) 70%, transparent);
     }
     #taskTable tbody tr:focus-within input[type="text"],
     #bulkTable tbody tr:focus-within input[type="text"],
     #bulkTable tbody tr:focus-within .origin-day {
-      border-color: #5fe18b;
+      border-color: var(--row-highlight);
     }
 
     tbody tr.dragging { opacity: 0.45; }
@@ -543,9 +548,9 @@
 .timeline-block.is-overlap, .timeline-block.is-overflow { background: #7a2020; border-color: #e46161; }
 .timeline-block strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .timeline-block small { font-size: 11px; color: inherit; opacity: .85; display: block; }
-.timeline-block.is-selected, #timelineUnscheduled .is-selected { outline: 2px solid #5fe18b; outline-offset: -2px; box-shadow: 0 0 10px #5fe18b80; z-index: 15 !important; }
-#taskTable tbody tr.context-selected { outline: 2px solid #5fe18b; outline-offset: -2px; filter: drop-shadow(0 0 4px #5fe18b80); }
-#taskTable tbody tr.context-selected > td { box-shadow: inset 0 2px #5fe18b, inset 0 -2px #5fe18b; }
+.timeline-block.is-selected, #timelineUnscheduled .is-selected { outline: 2px solid var(--row-highlight); outline-offset: -2px; box-shadow: 0 0 10px color-mix(in srgb, var(--row-highlight) 50%, transparent); z-index: 15 !important; }
+#taskTable tbody tr.context-selected { outline: 2px solid var(--row-highlight); outline-offset: -2px; filter: drop-shadow(0 0 4px color-mix(in srgb, var(--row-highlight) 50%, transparent)); }
+#taskTable tbody tr.context-selected > td { box-shadow: inset 0 2px var(--row-highlight), inset 0 -2px var(--row-highlight); }
 .timeline-block.drop-before { border-top: 4px solid #5fe18b; }
 .timeline-block.drop-after { border-bottom: 4px solid #5fe18b; }
 .timeline-gap { position: absolute; left: 3px; right: 3px; background: #123f29; color: #c9ffda; border: 1px solid #347c50; border-radius: 4px; padding: 2px 4px; overflow: hidden; text-align: center; font-size: 11px; }
@@ -703,6 +708,8 @@
       <button type="button" class="duration-task-btn" data-minutes="30">30分</button>
       <button type="button" class="duration-task-btn" data-minutes="45">45分</button>
       <button type="button" class="duration-task-btn" data-minutes="60">60分</button>
+      <button id="resetSelectedRowBtn" type="button" disabled title="挿入位置をチェックした行の同期を解除して編集します">選択行の再設定</button>
+      <button id="readjustScheduleBtn" type="button" title="同期行の超過分を非同期の予定の後ろへ移し、時間が連続する同名タスクを結合します">予定の再調整</button>
       <button id="syncAllBtn" type="button" class="btn-sync">同期</button>
       <button id="mergeAdjacentTasksBtn" type="button" class="btn-sync">連続同名タスクを結合</button>
       <button id="adjustCurrentTaskBtn" type="button" class="btn-sync" title="現在時刻を含む予定を完了調整します。開始と終了が同時刻なら終了する側を優先します。">現在時刻のタスクを完了調整</button>
@@ -1166,6 +1173,20 @@
       withEditor(false, () => applyDoneAdjustment(row, now));
     });
 
+    function resetRowForEditing(row) {
+      row.querySelector(".sync-check").checked = false;
+      saveAll();
+    }
+
+    document.getElementById("resetSelectedRowBtn").addEventListener("click", () => withEditor(false, () => {
+      const row = getInsertPositionRow();
+      if (!row) return;
+      resetRowForEditing(row);
+      if (mainEditor.tableWrap.hidden) window.taskTimeline?.openEdit(row);
+      else row.querySelector(".start-time").focus();
+    }));
+    document.getElementById("readjustScheduleBtn").addEventListener("click", () => withEditor(false, readjustSchedule));
+
     syncAllBtn.addEventListener("click", () => {
       runFullSync();
     });
@@ -1617,16 +1638,24 @@
       }
     }
 
-    function mergeAdjacentSameNameTasks() {
+    function mergeAdjacentSameNameTasks(automatic = false) {
       const rows = getRows();
       const groups = [];
       for (let index = 0; index < rows.length;) {
         const name = rows[index].querySelector(".task-name").value.trim();
         const group = [rows[index++]];
-        while (name && index < rows.length && rows[index].querySelector(".task-name").value.trim() === name) group.push(rows[index++]);
+        while (name && index < rows.length && rows[index].querySelector(".task-name").value.trim() === name) {
+          if (automatic) {
+            const previous = readRowDataFromElement(group.at(-1));
+            const next = readRowDataFromElement(rows[index]);
+            if (!previous.endDate || !previous.endTime || previous.endDate !== next.startDate ||
+                previous.endTime !== next.startTime || previous.status !== next.status) break;
+          }
+          group.push(rows[index++]);
+        }
         if (name && group.length > 1) groups.push(group);
       }
-      if (!groups.length) { alert("隣接している同名タスクはありません。"); return; }
+      if (!groups.length) { if (!automatic) alert("隣接している同名タスクはありません。"); return; }
       const plans = [];
       for (const group of groups) {
         const first = group[0], last = group.at(-1);
@@ -1635,18 +1664,20 @@
         const durations = group.map(getWorkMinutesValue);
         const total = durations.reduce((sum, minutes) => sum + (minutes ?? 0), 0);
         if (!start || !end || end < start || durations.some(minutes => minutes === null) || !Number.isSafeInteger(total)) {
+          if (automatic) continue;
           alert(`「${first.querySelector(".task-name").value}」の開始・終了日時と作業時間を確認してください。結合は実行していません。`);
           return;
         }
         plans.push({ group, first, endDate: last.querySelector(".end-date").value, endTime: last.querySelector(".end-time").value, total });
       }
       const removed = plans.reduce((sum, plan) => sum + plan.group.length - 1, 0);
-      if (!confirm(`${plans.length}組の同名タスクを結合し、${removed}行をまとめますか？\n作業時間を合算し、先頭の開始日時・状態・同期と最後の終了日時を引き継ぎます。`)) return;
+      if (!automatic && !confirm(`${plans.length}組の同名タスクを結合し、${removed}行をまとめますか？\n作業時間を合算し、先頭の開始日時・状態・同期と最後の終了日時を引き継ぎます。`)) return;
       for (const { group, first, endDate, endTime, total } of plans) {
         first.querySelector(".end-date").value = endDate;
         first.querySelector(".end-time").value = endTime;
         first.querySelector(".work-minutes-input").value = String(total);
-        first.dataset.taskDetail = isBulkEditor ? "" : group.map(row => row.dataset.taskDetail || "").filter(Boolean).join("\n\n");
+        const details = group.map(row => row.dataset.taskDetail).filter(Boolean);
+        first.dataset.taskDetail = isBulkEditor ? "" : (automatic ? [...new Set(details)] : details).join("\n\n");
         if (group.some(row => row.querySelector(".insert-check").checked)) first.querySelector(".insert-check").checked = true;
         if (group.includes(activeDetailRow)) {
           activeDetailRow = first;
@@ -2458,9 +2489,10 @@
     }
 
 
-    function getGapBelow(row) {
+    function getGapBelow(row, highlightOnly = false) {
       const next = row.nextElementSibling;
-      if (!next || next.querySelector(".sync-check").checked) return null;
+      if (!next || next.querySelector(".sync-check").checked ||
+          (highlightOnly && !row.querySelector(".sync-check").checked)) return null;
       const start = dateTimeToDate(row.querySelector(".end-date").value, row.querySelector(".end-time").value);
       const end = dateTimeToDate(next.querySelector(".start-date").value, next.querySelector(".start-time").value);
       if (!start || !end || end - start < 60000) return null;
@@ -2504,8 +2536,7 @@
       return getOverlapContexts(row.parentElement).get(row) || null;
     }
 
-    function moveOverlapAfterFixedRows(row) {
-      const overlap = getOverlapBelow(row);
+    function moveOverlapAfterFixedRows(row, overlap = getOverlapBelow(row), automatic = false) {
       if (!overlap?.full) return;
       let lastFixed = overlap.next;
       while (lastFixed.nextElementSibling && !lastFixed.nextElementSibling.querySelector(".sync-check").checked) lastFixed = lastFixed.nextElementSibling;
@@ -2513,7 +2544,7 @@
       const end = dateTimeToDate(row.querySelector(".end-date").value, row.querySelector(".end-time").value);
       const resume = dateTimeToDate(lastFixed.querySelector(".end-date").value, lastFixed.querySelector(".end-time").value);
       if (!start || !end || end < start || !resume || resume < overlap.cut) {
-        alert("移動するタスクと、移動先の非同期タスクの開始・終了日時を確認してください。");
+        if (!automatic) alert("移動するタスクと、移動先の非同期タスクの開始・終了日時を確認してください。");
         return;
       }
       const oldIndex = getRows().indexOf(row);
@@ -2523,11 +2554,11 @@
       syncRowFromPrevious(row, lastFixed);
       refreshSyncCheckboxState();
       applySyncFromIndex(oldIndex);
-      saveAll();
+      if (!automatic) saveAll();
+      return true;
     }
 
-    function splitOverlapAfterFixedRow(row) {
-      const overlap = getOverlapBelow(row);
+    function splitOverlapAfterFixedRow(row, overlap = getOverlapBelow(row), automatic = false) {
       if (!overlap || overlap.full) return;
       let lastFixed = overlap.next;
       while (lastFixed.nextElementSibling && !lastFixed.nextElementSibling.querySelector(".sync-check").checked) {
@@ -2536,7 +2567,7 @@
       const start = dateTimeToDate(row.querySelector(".start-date").value, row.querySelector(".start-time").value);
       const resume = dateTimeToDate(lastFixed.querySelector(".end-date").value, lastFixed.querySelector(".end-time").value);
       if (!start || overlap.cut < start || !resume || resume < overlap.cut) {
-        alert("分割するには、元のタスクと下の非同期タスクの開始・終了日時を確認してください。非同期タスクの開始は元のタスクの開始以降にしてください。");
+        if (!automatic) alert("分割するには、元のタスクと下の非同期タスクの開始・終了日時を確認してください。非同期タスクの開始は元のタスクの開始以降にしてください。");
         return;
       }
       const source = readRowDataFromElement(row);
@@ -2554,6 +2585,24 @@
         status: STATUS_TODO, sync: true, insertPosition: false }, lastFixed);
       refreshSyncCheckboxState();
       applySyncFromIndex(getRows().indexOf(added) + 1);
+      if (!automatic) saveAll();
+      return true;
+    }
+
+    function readjustSchedule() {
+      // Recompute after each move because downstream synchronized times may change.
+      while (true) {
+        const overlaps = getOverlapContexts();
+        const adjusted = getRows().some(row => {
+          const overlap = overlaps.get(row);
+          if (!overlap || !row.querySelector(".sync-check").checked) return false;
+          return overlap.full
+            ? moveOverlapAfterFixedRows(row, overlap, true)
+            : splitOverlapAfterFixedRow(row, overlap, true);
+        });
+        if (!adjusted) break;
+      }
+      mergeAdjacentSameNameTasks(true);
       saveAll();
     }
 
@@ -2562,9 +2611,10 @@
       getRows().forEach(row => {
         const overlap = overlaps.get(row);
         const gap = !overlap && !!getGapBelow(row);
-        row.querySelector(".end-time").classList.toggle("sync-gap", !!gap);
-        for (const field of [".end-date", ".end-time"]) row.querySelector(field)?.classList.toggle("sync-overlap", !!overlap);
-        for (const field of [".start-date", ".start-time"]) row.querySelector(field)?.classList.toggle("sync-overlap", !!overlap?.full);
+        const synchronized = row.querySelector(".sync-check").checked;
+        row.querySelector(".end-time").classList.toggle("sync-gap", synchronized && gap);
+        for (const field of [".end-date", ".end-time"]) row.querySelector(field).classList.toggle("sync-overlap", synchronized && !!overlap);
+        for (const field of [".start-date", ".start-time"]) row.querySelector(field).classList.toggle("sync-overlap", synchronized && !!overlap?.full);
         const select = row.querySelector(".task-action-select");
         const action = overlap ? (overlap.full ? "moveOverlap" : "splitOverlap") : null;
         const gapOption = select.querySelector('option[value="insertGap"]');
@@ -2585,6 +2635,7 @@
     }
 
     function saveAll() {
+      if (!isBulkEditor) document.getElementById("resetSelectedRowBtn").disabled = !getInsertPositionRow();
       updateSyncOverlapWarning();
       saveRows();
       saveColumnWidths();
@@ -3644,6 +3695,7 @@
       const input = row.querySelector('.work-minutes-input'); input.value = value; handleWorkMinutesBlur(row, input);
     });
     item('開始日〜終了時刻、作業時間を入力する', () => openEdit(row));
+    item('選択行の再設定', () => { resetRowForEditing(row); openEdit(row); });
     item(`状態を変更（${row.querySelector('.btn-status').dataset.status}）`, () => cycleStatus(row));
     item('削除', () => row.querySelector('.delete-btn').click());
     const label = document.createElement('label'); label.textContent = '操作';
@@ -3661,6 +3713,7 @@
   }
   function bindTask(element, row, index) {
     element.dataset.timelineRow = index;
+    element.classList.toggle('is-fixed', !row.querySelector('.sync-check').checked);
     element.classList.toggle('is-selected', selected === row);
     element.draggable = true;
     element.addEventListener('click', event => { if (!event.target.closest('input')) selectRow(row); });
@@ -3779,6 +3832,9 @@
       const tick = document.createElement('div'); tick.className = 'timeline-tick'; tick.style.top = `${minute * pxPerMinute}px`; tick.textContent = clock(new Date(dayStart.getTime() + minute * 60000)); tracks[2].appendChild(tick);
     }
     const overlaps = getOverlapContexts(mainEditor.tableBody), primary = [], overflow = [];
+    for (const row of overlaps.keys()) {
+      if (!row.querySelector('.sync-check').checked) overlaps.delete(row);
+    }
     function segment(item, from, to, destination) {
       if (to < dayStart || from >= dayEnd || (to.getTime() === dayStart.getTime() && to > from)) return;
       const start = Math.max(from, dayStart), end = Math.min(to, dayEnd);
@@ -3828,7 +3884,7 @@
       }
     }
     rows.forEach(row => {
-      const gap = getGapBelow(row); if (!gap || overlaps.has(row) || gap.end <= dayStart || gap.start >= dayEnd) return;
+      const gap = getGapBelow(row, true); if (!gap || overlaps.has(row) || gap.end <= dayStart || gap.start >= dayEnd) return;
       const start = Math.max(gap.start, dayStart), end = Math.min(gap.end, dayEnd);
       const block = document.createElement('div'); block.className = 'timeline-gap'; block.style.top = `${(start - dayStart) / 60000 * pxPerMinute}px`; block.style.height = `${Math.max(22, (end - start) / 60000 * pxPerMinute)}px`;
       const button = document.createElement('button'); button.type = 'button'; button.textContent = `${gap.minutes}分の空き`; button.title = '空白期間を挿入';
@@ -3901,7 +3957,7 @@
   document.addEventListener('keydown', event => { if (event.key === 'Escape') closeMenu(); });
   addEventListener('resize', closeMenu);
   addEventListener('scroll', closeMenu, { passive: true });
-  window.taskTimeline = { refresh, openMenu, closeMenu };
+  window.taskTimeline = { refresh, openMenu, closeMenu, openEdit };
   setView(view);
   setInterval(() => { if (view === 'timeline' && !document.getElementById('taskMode').hidden && !dragging && menu.hidden && !dialog.open && !root.contains(document.activeElement)) refresh(); }, 60000);
 })();
