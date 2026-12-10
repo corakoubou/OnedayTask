@@ -714,7 +714,7 @@
       <button type="button" class="duration-task-btn" data-minutes="45">45分</button>
       <button type="button" class="duration-task-btn" data-minutes="60">60分</button>
       <button id="resetSelectedRowBtn" type="button" disabled title="挿入位置をチェックした行の同期を解除して編集します">選択行の再設定</button>
-      <button id="readjustScheduleBtn" type="button" title="同期行の超過分を非同期の予定の後ろへ移し、時間が連続する同名タスクを結合します">予定の再調整</button>
+      <button id="readjustScheduleBtn" type="button" title="未着手の0分タスクを削除し、同期行の超過分の移動と連続する同名タスクの結合を行います">予定の再調整</button>
       <button id="syncAllBtn" type="button" class="btn-sync">同期</button>
       <button id="mergeAdjacentTasksBtn" type="button" class="btn-sync">連続同名タスクを結合</button>
       <button id="adjustCurrentTaskBtn" type="button" class="btn-sync" title="現在時刻を含む予定を完了調整します。開始と終了が同時刻なら終了する側を優先します。">現在時刻のタスクを完了調整</button>
@@ -1963,6 +1963,8 @@
       if (action === "createGroup" && !id && next && !next.dataset.groupId) {
         row.dataset.groupId = next.dataset.groupId = newTaskGroupId();
       } else if (action === "extendGroup" && id && next && !next.dataset.groupId) {
+        const start = groupAdditionStart(row);
+        if (start) setGroupMemberStart(next, start);
         next.dataset.groupId = id;
       } else if (action === "leaveGroup" && id) {
         const { last } = groupBounds(row);
@@ -1975,6 +1977,30 @@
       }
       applySyncFromIndex(index);
       saveAll();
+    }
+
+    function scheduledStart(row) {
+      return dateTimeToDate(row.querySelector(".start-date").value, row.querySelector(".start-time").value);
+    }
+
+    function groupAdditionStart(row) {
+      const { first, last } = groupBounds(row);
+      let earliestStart = null;
+      let latestAdjustedEnd = null;
+      let hasCompletedMember = false;
+      for (let member = first; member !== last.nextElementSibling; member = member.nextElementSibling) {
+        const status = getStatusFromButton(member.querySelector(".btn-status"));
+        if (status === STATUS_DONE_ADJUSTED) {
+          const end = scheduledEnd(member);
+          if (end && (!latestAdjustedEnd || end > latestAdjustedEnd)) latestAdjustedEnd = end;
+          hasCompletedMember = true;
+        } else if (status === STATUS_DONE) {
+          hasCompletedMember = true;
+        }
+        const start = scheduledStart(member);
+        if (start && (!earliestStart || start < earliestStart)) earliestStart = start;
+      }
+      return latestAdjustedEnd || (hasCompletedMember ? null : earliestStart);
     }
 
     function scheduledEnd(row) {
@@ -1996,13 +2022,12 @@
       return row.dataset.groupId ? null : latestEndRow(row.previousElementSibling);
     }
 
-    function shiftGroupMember(row, boundary) {
-      const start = dateTimeToDate(row.querySelector(".start-date").value, row.querySelector(".start-time").value);
+    function setGroupMemberStart(row, newStart) {
+      const start = scheduledStart(row);
       const end = scheduledEnd(row);
-      if (!boundary || !start || start >= boundary) return;
-      const startDate = formatDateString(boundary);
-      const startTime = minutesToTimeString(boundary.getHours() * 60 + boundary.getMinutes());
-      const duration = end && end >= start ? Math.round((end - start) / 60000) : getWorkMinutesValue(row);
+      const startDate = formatDateString(newStart);
+      const startTime = minutesToTimeString(newStart.getHours() * 60 + newStart.getMinutes());
+      const duration = start && end && end >= start ? Math.round((end - start) / 60000) : getWorkMinutesValue(row);
       row.querySelector(".start-date").value = startDate;
       row.querySelector(".start-time").value = startTime;
       if (duration !== null) {
@@ -2012,6 +2037,11 @@
         updateWorkMinutes(row);
       }
       updateStartWeekday(row);
+    }
+
+    function shiftGroupMember(row, boundary) {
+      const start = scheduledStart(row);
+      if (boundary && start && start < boundary) setGroupMemberStart(row, boundary);
     }
 
     function applySyncFromIndex(startIndex) {
@@ -2704,9 +2734,31 @@
       return true;
     }
 
+    function removeZeroMinuteTodoTasks() {
+      let groupSyncIndex = Infinity;
+      let index = 0;
+      for (const row of getRows()) {
+        if (getStatusFromButton(row.querySelector(".btn-status")) !== STATUS_TODO || getWorkMinutesValue(row) !== 0) {
+          index++;
+          continue;
+        }
+        if (row.dataset.groupId || row.nextElementSibling?.dataset.groupId) {
+          groupSyncIndex = Math.min(groupSyncIndex, index);
+        }
+        if (activeDetailRow === row) closeTaskDetailPanel();
+        if (statusChoiceTargetRow === row) closeStatusChoiceDialog();
+        taskNotifyMap.delete(row);
+        todoStartNotifyMap.delete(row);
+        row.remove();
+      }
+      if (groupSyncIndex < Infinity) applySyncFromIndex(groupSyncIndex);
+      refreshSyncCheckboxState();
+    }
+
     function readjustSchedule() {
       // Recompute after each move because downstream synchronized times may change.
       while (true) {
+        removeZeroMinuteTodoTasks();
         const overlaps = getOverlapContexts();
         const adjusted = getRows().some(row => {
           const overlap = overlaps.get(row);
