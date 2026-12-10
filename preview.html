@@ -246,6 +246,11 @@
       border-color: var(--row-highlight);
     }
 
+    tbody tr[data-group-id] > td:first-child { border-left: 4px solid #a78bfa; }
+    tbody tr[data-group-id].group-start > td:first-child { border-top: 2px solid #a78bfa; }
+    tbody tr[data-group-id].group-end > td:first-child { border-bottom: 2px solid #a78bfa; }
+    [data-timeline-row].is-grouped { border-left: 4px solid #a78bfa; }
+
     tbody tr.dragging { opacity: 0.45; }
 
     tbody tr.drag-over {
@@ -1041,7 +1046,7 @@
       const rows = getRows(mainEditor.tableBody);
       const last = rows.find(row => row.querySelector(".insert-check").checked) || rows.at(-1);
       if (!last) return getCurrentDateString();
-      const date = last.querySelector(".end-date").value;
+      const date = latestEndRow(last).querySelector(".end-date").value;
       if (!isValidDate(date)) throw new Error("タスク管理の追加位置の行（未選択の場合は末行）の終了日を入力してから一括追加してください。");
       return date;
     }
@@ -1068,7 +1073,7 @@
       const field = name => document.getElementById(`create${name}`);
       const insertAfter = getInsertPositionRow();
       const rows = getRows();
-      const previous = insertAfter || rows[rows.length - 1];
+      const previous = latestEndRow(insertAfter || rows.at(-1));
       form.reset();
       field("StartDate").value = isBulkEditor ? BULK_BASE_DATE : getCurrentDateString();
       field("StartDate").closest("p").hidden = isBulkEditor;
@@ -1379,7 +1384,7 @@
     function addDurationTaskRow(minutes) {
       const insertAfterRow = getInsertPositionRow();
       const rowsBeforeAdd = getRows();
-      const previousRow = insertAfterRow || (rowsBeforeAdd.length > 0 ? rowsBeforeAdd[rowsBeforeAdd.length - 1] : null);
+      const previousRow = latestEndRow(insertAfterRow || rowsBeforeAdd.at(-1));
       const newRow = addRow(null, insertAfterRow, true);
 
       const startDateInput = newRow.querySelector(".start-date");
@@ -1536,8 +1541,12 @@
           closeTaskDetailPanel();
         }
 
+        const next = tr.nextElementSibling;
+        const affectsGroup = !!(tr.dataset.groupId || next?.dataset.groupId || tr.previousElementSibling?.dataset.groupId);
+        const index = getRows().indexOf(tr);
         tr.remove();
         refreshSyncCheckboxState();
+        if (affectsGroup) applySyncFromIndex(index);
         saveAll();
       });
 
@@ -1562,6 +1571,8 @@
           moveOverlapAfterFixedRows(tr);
         } else if (action === "insertGap") {
           insertGapTask(tr);
+        } else if (["createGroup", "extendGroup", "leaveGroup"].includes(action)) {
+          changeTaskGroup(tr, action);
         } else if (action === "merge") {
           if (!tr.nextElementSibling || !confirm("下のタスクと結合しますか？\n作業時間を合計し、この行の開始時刻・ステータスを引き継ぎます。")) return;
           mergeWithNext(tr);
@@ -1611,6 +1622,8 @@
         const dragIndex = rows.indexOf(dragRow);
         const dropIndex = rows.indexOf(tr);
 
+        const affectsGroup = [dragRow, tr, dragRow.previousElementSibling, dragRow.nextElementSibling,
+          tr.previousElementSibling, tr.nextElementSibling].some(row => row?.dataset.groupId);
         if (dragIndex < dropIndex) {
           tableBody.insertBefore(dragRow, tr.nextSibling);
         } else {
@@ -1618,6 +1631,7 @@
         }
 
         refreshSyncCheckboxState();
+        if (affectsGroup) applySyncFromIndex(Math.min(dragIndex, dropIndex));
         saveAll();
       });
     }
@@ -1648,7 +1662,7 @@
           if (automatic) {
             const previous = readRowDataFromElement(group.at(-1));
             const next = readRowDataFromElement(rows[index]);
-            if (!previous.endDate || !previous.endTime || previous.endDate !== next.startDate ||
+            if (previous.groupId !== next.groupId || !previous.endDate || !previous.endTime || previous.endDate !== next.startDate ||
                 previous.endTime !== next.startTime || previous.status !== next.status) break;
           }
           group.push(rows[index++]);
@@ -1800,8 +1814,9 @@
       const minutes = getWorkMinutesValue(tr);
       const rows = getRows();
       const index = rows.indexOf(tr);
-      if (index > 0 && tr.querySelector(".sync-check").checked) {
-        syncRowFromPrevious(tr, rows[index - 1]);
+      const previous = syncPredecessor(tr);
+      if (tr.querySelector(".sync-check").checked && previous) {
+        syncRowFromPrevious(tr, previous);
       } else {
         const date = tr.querySelector(".start-date").value;
         const time = tr.querySelector(".start-time").value;
@@ -1813,17 +1828,17 @@
         updateWorkMinutes(tr);
       }
       updateStartWeekday(tr);
-      applySyncFromIndex(index + 1);
+      applySyncFromIndex(tr.dataset.groupId ? index : index + 1);
       saveAll();
     }
 
     function handleEndDateTimeChange(tr, input) {
       const rows = getRows();
       const index = rows.indexOf(tr);
-      const linked = index > 0 && tr.querySelector(".sync-check").checked;
+      const previous = syncPredecessor(tr);
+      const linked = tr.querySelector(".sync-check").checked && previous;
       const previousMinutes = getWorkMinutesValue(tr);
       if (linked) {
-        const previous = rows[index - 1];
         const date = previous.querySelector(".end-date").value;
         const time = previous.querySelector(".end-time").value;
         if (!dateTimeToDate(date, time)) {
@@ -1850,7 +1865,7 @@
         tr.querySelector(".end-time").value = restored.time;
       }
       updateWorkMinutes(tr);
-      applySyncFromIndex(index + 1);
+      applySyncFromIndex(tr.dataset.groupId ? index : index + 1);
       saveAll();
     }
 
@@ -1890,7 +1905,7 @@
 
       const rows = getRows();
       const index = rows.indexOf(tr);
-      applySyncFromIndex(index + 1);
+      applySyncFromIndex(tr.dataset.groupId ? index : index + 1);
 
       saveAll();
     }
@@ -1906,22 +1921,116 @@
       saveAll();
     }
 
-    function applySyncFromIndex(startIndex) {
-      const rows = getRows();
+    function groupBounds(row) {
+      const id = row.dataset.groupId;
+      let first = row, last = row;
+      if (id) {
+        while (first.previousElementSibling?.dataset.groupId === id) first = first.previousElementSibling;
+        while (last.nextElementSibling?.dataset.groupId === id) last = last.nextElementSibling;
+      }
+      return { first, last };
+    }
 
-      for (let i = startIndex; i < rows.length; i += 1) {
-        const row = rows[i];
-        const syncCheck = row.querySelector(".sync-check");
-
-        if (!syncCheck || !syncCheck.checked) continue;
-
-        if (i === 0) {
-          if (!isBulkEditor) { syncCheck.checked = false; syncCheck.disabled = true; }
+    function normalizeTaskGroups() {
+      const seen = new Set();
+      for (let row = tableBody.firstElementChild; row; row = row.nextElementSibling) {
+        const id = row.dataset.groupId;
+        if (!id) continue;
+        const { last } = groupBounds(row);
+        if (last === row) {
+          delete row.dataset.groupId;
           continue;
         }
+        if (seen.has(id)) {
+          const replacement = newTaskGroupId();
+          for (let member = row; member !== last.nextElementSibling; member = member.nextElementSibling) {
+            member.dataset.groupId = replacement;
+          }
+        }
+        seen.add(id);
+        row = last;
+      }
+    }
 
-        const previousRow = rows[i - 1];
-        syncRowFromPrevious(row, previousRow);
+    function newTaskGroupId() {
+      return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, "0")).join("");
+    }
+
+    function changeTaskGroup(row, action) {
+      const id = row.dataset.groupId;
+      const next = row.nextElementSibling;
+      const index = getRows().indexOf(row);
+      if (action === "createGroup" && !id && next && !next.dataset.groupId) {
+        row.dataset.groupId = next.dataset.groupId = newTaskGroupId();
+      } else if (action === "extendGroup" && id && next && !next.dataset.groupId) {
+        next.dataset.groupId = id;
+      } else if (action === "leaveGroup" && id) {
+        const { last } = groupBounds(row);
+        if (row.previousElementSibling?.dataset.groupId === id && next?.dataset.groupId === id) {
+          last.after(row);
+        }
+        delete row.dataset.groupId;
+      } else {
+        return;
+      }
+      applySyncFromIndex(index);
+      saveAll();
+    }
+
+    function scheduledEnd(row) {
+      return dateTimeToDate(row.querySelector(".end-date").value, row.querySelector(".end-time").value);
+    }
+
+    function latestEndRow(row) {
+      if (!row?.dataset.groupId) return row;
+      const { first, last } = groupBounds(row);
+      let latest = null;
+      for (let member = first; member !== last.nextElementSibling; member = member.nextElementSibling) {
+        const end = scheduledEnd(member);
+        if (end && (!latest || end > latest.end)) latest = { row: member, end };
+      }
+      return latest?.row || last;
+    }
+
+    function syncPredecessor(row) {
+      return row.dataset.groupId ? null : latestEndRow(row.previousElementSibling);
+    }
+
+    function shiftGroupMember(row, boundary) {
+      const start = dateTimeToDate(row.querySelector(".start-date").value, row.querySelector(".start-time").value);
+      const end = scheduledEnd(row);
+      if (!boundary || !start || start >= boundary) return;
+      const startDate = formatDateString(boundary);
+      const startTime = minutesToTimeString(boundary.getHours() * 60 + boundary.getMinutes());
+      const duration = end && end >= start ? Math.round((end - start) / 60000) : getWorkMinutesValue(row);
+      row.querySelector(".start-date").value = startDate;
+      row.querySelector(".start-time").value = startTime;
+      if (duration !== null) {
+        const finish = addMinutesToDateTimeString(startDate, startTime, duration);
+        row.querySelector(".end-date").value = finish.date;
+        row.querySelector(".end-time").value = finish.time;
+        updateWorkMinutes(row);
+      }
+      updateStartWeekday(row);
+    }
+
+    function applySyncFromIndex(startIndex) {
+      normalizeTaskGroups();
+      const rows = getRows();
+      let index = Math.max(0, startIndex);
+      const first = rows[index];
+      if (first?.dataset.groupId) index = rows.indexOf(groupBounds(first).first);
+      for (; index < rows.length; index++) {
+        const row = rows[index];
+        if (row.dataset.groupId) {
+          const previous = latestEndRow(row.previousElementSibling);
+          const boundary = previous ? scheduledEnd(previous) : null;
+          const { last } = groupBounds(row);
+          for (; rows[index] !== last; index++) shiftGroupMember(rows[index], boundary);
+          shiftGroupMember(last, boundary);
+        } else if (index > 0 && row.querySelector(".sync-check").checked) {
+          syncRowFromPrevious(row, syncPredecessor(row));
+        }
       }
     }
 
@@ -2023,13 +2132,7 @@
 
       if (index < 0) return;
 
-      const syncCheck = row.querySelector(".sync-check");
-
-      if (index > 0 && syncCheck && syncCheck.checked) {
-        syncRowFromPrevious(row, rows[index - 1]);
-      }
-
-      applySyncFromIndex(index + 1);
+      applySyncFromIndex(index);
     }
 
     function refreshSyncCheckboxState() {
@@ -2039,7 +2142,7 @@
         const syncCheck = row.querySelector(".sync-check");
         if (!syncCheck) return;
         row.querySelector('.task-action-select option[value="merge"]').disabled = index === rows.length - 1;
-        const linked = index > 0 && syncCheck.checked;
+        const linked = index > 0 && syncCheck.checked && !row.dataset.groupId;
         [".start-date", ".start-time"].forEach(selector => {
           const input = row.querySelector(selector);
           input.readOnly = linked;
@@ -2082,6 +2185,7 @@
 
     function readRowDataFromElement(tr) {
       return {
+        ...(tr.dataset.groupId ? { groupId: tr.dataset.groupId } : {}),
         ...(tr.querySelector(".origin-day") ? { originDay: tr.querySelector(".origin-day").value } : {}),
         startDate: tr.querySelector(".start-date").value,
         startTime: tr.querySelector(".start-time").value,
@@ -2098,6 +2202,8 @@
 
     function applyRowDataToElement(tr, data) {
       if (isBulkEditor) data = bulkData(data);
+      if (typeof data.groupId === "string" && data.groupId) tr.dataset.groupId = data.groupId;
+      else delete tr.dataset.groupId;
       tr.querySelector(".start-date").value = data.startDate || "";
       tr.querySelector(".start-time").value = data.startTime || "";
       tr.querySelector(".end-date").value = data.endDate || "";
@@ -2491,9 +2597,9 @@
 
     function getGapBelow(row, highlightOnly = false) {
       const next = row.nextElementSibling;
-      if (!next || next.querySelector(".sync-check").checked ||
+      if (!next || next.dataset.groupId || next.querySelector(".sync-check").checked ||
           (highlightOnly && !row.querySelector(".sync-check").checked)) return null;
-      const start = dateTimeToDate(row.querySelector(".end-date").value, row.querySelector(".end-time").value);
+      const start = scheduledEnd(latestEndRow(row));
       const end = dateTimeToDate(next.querySelector(".start-date").value, next.querySelector(".start-time").value);
       if (!start || !end || end - start < 60000) return null;
       return { next, start, end, minutes: Math.round((end - start) / 60000) };
@@ -2502,7 +2608,8 @@
     function insertGapTask(row) {
       const gap = getGapBelow(row);
       if (!gap || getOverlapBelow(row)) return;
-      const added = addRow({ startDate: row.querySelector(".end-date").value, startTime: row.querySelector(".end-time").value,
+      const latest = latestEndRow(row);
+      const added = addRow({ startDate: latest.querySelector(".end-date").value, startTime: latest.querySelector(".end-time").value,
         endDate: gap.next.querySelector(".start-date").value, endTime: gap.next.querySelector(".start-time").value,
         taskName: "空白期間", workMinutesText: String(gap.minutes), status: STATUS_TODO, sync: true, insertPosition: false }, row);
       applySyncFromIndex(getRows().indexOf(added) + 1);
@@ -2515,18 +2622,22 @@
       const result = new Map();
       for (let i = 1; i < rows.length; i++) {
         const fixed = rows[i];
-        if (fixed.querySelector(".sync-check").checked) continue;
+        if (fixed.dataset.groupId || fixed.querySelector(".sync-check").checked) continue;
         const cut = dateTimeToDate(fixed.querySelector(".start-date").value, fixed.querySelector(".start-time").value);
         if (!cut) continue;
         for (let j = i - 1; j >= 0; j--) {
           const row = rows[j];
           const start = dateTimeToDate(row.querySelector(".start-date").value, row.querySelector(".start-time").value);
           const end = dateTimeToDate(row.querySelector(".end-date").value, row.querySelector(".end-time").value);
-          if (!end || end <= cut) break;
+          const groupContinuesAbove = row.dataset.groupId && row.previousElementSibling?.dataset.groupId === row.dataset.groupId;
+          if (!end || end <= cut) {
+            if (groupContinuesAbove) continue;
+            break;
+          }
           const full = !!start && start > cut;
           const existing = result.get(row);
           if (!existing || cut < existing.cut) result.set(row, { next: fixed, cut, full, minutes: Math.round((end - cut) / 60000) });
-          if (!full) break;
+          if (!full && !groupContinuesAbove) break;
         }
       }
       return result;
@@ -2539,7 +2650,8 @@
     function moveOverlapAfterFixedRows(row, overlap = getOverlapBelow(row), automatic = false) {
       if (!overlap?.full) return;
       let lastFixed = overlap.next;
-      while (lastFixed.nextElementSibling && !lastFixed.nextElementSibling.querySelector(".sync-check").checked) lastFixed = lastFixed.nextElementSibling;
+      while (lastFixed.nextElementSibling && !lastFixed.nextElementSibling.dataset.groupId &&
+             !lastFixed.nextElementSibling.querySelector(".sync-check").checked) lastFixed = lastFixed.nextElementSibling;
       const start = dateTimeToDate(row.querySelector(".start-date").value, row.querySelector(".start-time").value);
       const end = dateTimeToDate(row.querySelector(".end-date").value, row.querySelector(".end-time").value);
       const resume = dateTimeToDate(lastFixed.querySelector(".end-date").value, lastFixed.querySelector(".end-time").value);
@@ -2550,6 +2662,7 @@
       const oldIndex = getRows().indexOf(row);
       row.querySelector(".work-minutes-input").value = String(Math.round((end - start) / 60000));
       lastFixed.insertAdjacentElement("afterend", row);
+      delete row.dataset.groupId;
       row.querySelector(".sync-check").checked = true;
       syncRowFromPrevious(row, lastFixed);
       refreshSyncCheckboxState();
@@ -2561,7 +2674,8 @@
     function splitOverlapAfterFixedRow(row, overlap = getOverlapBelow(row), automatic = false) {
       if (!overlap || overlap.full) return;
       let lastFixed = overlap.next;
-      while (lastFixed.nextElementSibling && !lastFixed.nextElementSibling.querySelector(".sync-check").checked) {
+      while (lastFixed.nextElementSibling && !lastFixed.nextElementSibling.dataset.groupId &&
+             !lastFixed.nextElementSibling.querySelector(".sync-check").checked) {
         lastFixed = lastFixed.nextElementSibling;
       }
       const start = dateTimeToDate(row.querySelector(".start-date").value, row.querySelector(".start-time").value);
@@ -2577,6 +2691,7 @@
       const resumeTime = lastFixed.querySelector(".end-time").value;
       const finish = addMinutesToDateTimeString(resumeDate, resumeTime, overlap.minutes);
       delete source.originDay;
+      delete source.groupId;
       row.querySelector(".end-date").value = cutDate;
       row.querySelector(".end-time").value = cutTime;
       updateWorkMinutes(row);
@@ -2635,6 +2750,24 @@
     }
 
     function saveAll() {
+      normalizeTaskGroups();
+      refreshSyncCheckboxState();
+      for (const row of getRows()) {
+        const id = row.dataset.groupId;
+        const next = row.nextElementSibling;
+        row.classList.toggle("group-start", !!id && row.previousElementSibling?.dataset.groupId !== id);
+        row.classList.toggle("group-end", !!id && next?.dataset.groupId !== id);
+        const select = row.querySelector(".task-action-select");
+        for (const [value, label, available] of [
+          ["createGroup", "下の行と新規グループ化", !id && next && !next.dataset.groupId],
+          ["extendGroup", "下の行をグループに追加", id && next && !next.dataset.groupId],
+          ["leaveGroup", "グループから抜ける", id]
+        ]) {
+          const option = select.querySelector(`option[value="${value}"]`);
+          if (available && !option) select.add(new Option(label, value));
+          if (!available) option?.remove();
+        }
+      }
       if (!isBulkEditor) document.getElementById("resetSelectedRowBtn").disabled = !getInsertPositionRow();
       updateSyncOverlapWarning();
       saveRows();
@@ -3382,8 +3515,9 @@
       function createTask(item) {
         const rows = getRows();
         const after = getInsertPositionRow() || rows[rows.length - 1] || null;
-        const previousDate = after?.querySelector(".end-date").value;
-        const previousTime = after?.querySelector(".end-time").value;
+        const previous = latestEndRow(after);
+        const previousDate = previous?.querySelector(".end-date").value;
+        const previousTime = previous?.querySelector(".end-time").value;
         const synced = item.sync && after;
         const date = previousDate || (isBulkEditor ? BULK_BASE_DATE : getCurrentDateString());
         const time = (synced ? previousTime : item.startTime) || previousTime || getCurrentTimeString();
@@ -3569,8 +3703,10 @@
           withEditor(false, () => {
             let after = insertAfter;
             const firstIndex = insertAfter ? getRows().indexOf(insertAfter) + 1 : getRows().length;
+            const importedGroups = new Map();
             normalized.forEach(row => {
-              after = addRow({ ...taskDataFromBulk(row, baseDate), insertPosition: false }, after);
+              if (row.groupId && !importedGroups.has(row.groupId)) importedGroups.set(row.groupId, newTaskGroupId());
+              after = addRow({ ...taskDataFromBulk(row, baseDate), groupId: importedGroups.get(row.groupId), insertPosition: false }, after);
               after.querySelector(".work-minutes-input").value = row.workMinutesText;
             });
             applySyncFromIndex(firstIndex);
@@ -3714,6 +3850,7 @@
   function bindTask(element, row, index) {
     element.dataset.timelineRow = index;
     element.classList.toggle('is-fixed', !row.querySelector('.sync-check').checked);
+    element.classList.toggle('is-grouped', !!row.dataset.groupId);
     element.classList.toggle('is-selected', selected === row);
     element.draggable = true;
     element.addEventListener('click', event => { if (!event.target.closest('input')) selectRow(row); });
@@ -3750,7 +3887,7 @@
     for (const [key, property] of [['Name','taskName'],['StartDate','startDate'],['StartTime','startTime'],['EndDate','endDate'],['EndTime','endTime'],['Minutes','workMinutesText']]) field(key).value = data[property] || '';
     field('Error').textContent = ''; field('Sync').checked = data.sync; field('Sync').disabled = allRows().indexOf(row) === 0;
     function syncFields() {
-      const prev = row.previousElementSibling, linked = field('Sync').checked && prev;
+      const prev = syncPredecessor(row), linked = field('Sync').checked && prev;
       if (linked) { field('StartDate').value = prev.querySelector('.end-date').value; field('StartTime').value = prev.querySelector('.end-time').value; }
       field('StartDate').readOnly = field('StartTime').readOnly = !!linked;
     }
@@ -3780,7 +3917,9 @@
       }
       withEditor(false, () => {
         applyRowDataToElement(editing, { ...readRowDataFromElement(editing), taskName: field('Name').value, startDate, startTime, endDate, endTime, workMinutesText: String(minutes), sync: field('Sync').checked });
-        refreshSyncCheckboxState(); applySyncFromIndex(allRows().indexOf(editing) + 1); saveAll();
+        refreshSyncCheckboxState();
+        applySyncFromIndex(allRows().indexOf(editing) + (editing.dataset.groupId ? 0 : 1));
+        saveAll();
       });
       dialog.close();
     };
