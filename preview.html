@@ -253,11 +253,20 @@
 
     tbody tr.dragging { opacity: 0.45; }
 
-    tbody tr.drag-over {
-      outline: 2px solid var(--accent);
-      outline-offset: -2px;
-      background: rgba(74, 144, 226, 0.12);
+    tbody tr[data-row-drop] { position: relative; z-index: 2; }
+
+    tbody tr[data-row-drop]::after {
+      content: "";
+      position: absolute;
+      inset-inline: 0;
+      height: 4px;
+      border-radius: 2px;
+      background: #70c8ff;
+      pointer-events: none;
     }
+
+    tbody tr[data-row-drop="before"]::after { top: -2px; }
+    tbody tr[data-row-drop="after"]::after { bottom: -2px; }
 
     tbody tr:last-child td { border-bottom: none; }
 
@@ -1058,6 +1067,7 @@
     }
 
     let dragRow = null;
+    let rowDropMarker = null;
     let insideNotifyEnabled = localStorage.getItem(STORAGE_KEY_INSIDE_NOTIFY_ENABLED) !== "false";
     let overdueNotifyEnabled = localStorage.getItem(STORAGE_KEY_OVERDUE_NOTIFY_ENABLED) !== "false";
     let todoNotifyEnabled = localStorage.getItem(STORAGE_KEY_TODO_NOTIFY_ENABLED) !== "false";
@@ -1596,39 +1606,36 @@
 
       dragHandle.addEventListener("dragend", () => {
         tr.classList.remove("dragging");
-        clearDragOver();
+        showRowDropMarker(null);
         dragRow = null;
         refreshSyncCheckboxState();
         saveAll();
       });
 
-      tr.addEventListener("dragover", (e) => {
-        e.preventDefault();
-        if (!dragRow || dragRow === tr) return;
-        tr.classList.add("drag-over");
+      tr.addEventListener("dragover", (event) => {
+        const position = rowDropPosition(tr, event.clientY);
+        showRowDropMarker(position ? tr : null, position);
+        if (!position) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
       });
 
-      tr.addEventListener("dragleave", () => {
-        tr.classList.remove("drag-over");
+      tr.addEventListener("dragleave", (event) => {
+        if (rowDropMarker === tr && !tr.contains(event.relatedTarget)) showRowDropMarker(null);
       });
 
-      tr.addEventListener("drop", (e) => {
-        e.preventDefault();
-        if (!dragRow || dragRow === tr) return;
-
-        tr.classList.remove("drag-over");
+      tr.addEventListener("drop", (event) => {
+        const position = rowDropPosition(tr, event.clientY);
+        showRowDropMarker(null);
+        if (!position) return;
+        event.preventDefault();
 
         const rows = getRows();
         const dragIndex = rows.indexOf(dragRow);
         const dropIndex = rows.indexOf(tr);
-
         const affectsGroup = [dragRow, tr, dragRow.previousElementSibling, dragRow.nextElementSibling,
           tr.previousElementSibling, tr.nextElementSibling].some(row => row?.dataset.groupId);
-        if (dragIndex < dropIndex) {
-          tableBody.insertBefore(dragRow, tr.nextSibling);
-        } else {
-          tableBody.insertBefore(dragRow, tr);
-        }
+        tr.insertAdjacentElement(position === "before" ? "beforebegin" : "afterend", dragRow);
 
         refreshSyncCheckboxState();
         if (affectsGroup) applySyncFromIndex(Math.min(dragIndex, dropIndex));
@@ -2190,11 +2197,21 @@
       });
     }
 
-    function clearDragOver() {
-      const rows = tableBody.querySelectorAll("tr");
-      rows.forEach((row) => {
-        row.classList.remove("drag-over");
-      });
+    function rowDropPosition(target, pointerY) {
+      if (!dragRow || dragRow === target || dragRow.parentElement !== target.parentElement) return null;
+      const bounds = target.getBoundingClientRect();
+      if (pointerY < bounds.top + bounds.height / 2) {
+        return target.previousElementSibling === dragRow ? null : "before";
+      }
+      return target.nextElementSibling === dragRow ? null : "after";
+    }
+
+    function showRowDropMarker(row, position) {
+      if (rowDropMarker !== row) {
+        if (rowDropMarker) delete rowDropMarker.dataset.rowDrop;
+        rowDropMarker = row;
+      }
+      if (row && row.dataset.rowDrop !== position) row.dataset.rowDrop = position;
     }
 
     function duplicateRow(sourceRow) {
