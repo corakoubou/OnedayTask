@@ -723,7 +723,7 @@
       <button type="button" class="duration-task-btn" data-minutes="45">45分</button>
       <button type="button" class="duration-task-btn" data-minutes="60">60分</button>
       <button id="resetSelectedRowBtn" type="button" disabled title="挿入位置をチェックした行の同期を解除して編集します">選択行の再設定</button>
-      <button id="readjustScheduleBtn" type="button" title="未着手の0分タスクを削除し、同期行の超過分の移動と連続する同名タスクの結合を行います">予定の再調整</button>
+      <button id="readjustScheduleBtn" type="button" title="未着手の0分タスクを削除し、重なった同期タスクを丸ごと移動して連続する同名タスクを結合します">予定の再調整</button>
       <button id="syncAllBtn" type="button" class="btn-sync">同期</button>
       <button id="mergeAdjacentTasksBtn" type="button" class="btn-sync">連続同名タスクを結合</button>
       <button id="adjustCurrentTaskBtn" type="button" class="btn-sync" title="現在時刻を含む予定を完了調整します。開始と終了が同時刻なら終了する側を優先します。">現在時刻のタスクを完了調整</button>
@@ -2695,7 +2695,7 @@
     }
 
     function moveOverlapAfterFixedRows(row, overlap = getOverlapBelow(row), automatic = false) {
-      if (!overlap?.full) return;
+      if (!overlap || (!automatic && !overlap.full)) return;
       let lastFixed = overlap.next;
       while (lastFixed.nextElementSibling && !lastFixed.nextElementSibling.dataset.groupId &&
              !lastFixed.nextElementSibling.querySelector(".sync-check").checked) lastFixed = lastFixed.nextElementSibling;
@@ -2718,7 +2718,8 @@
       return true;
     }
 
-    function splitOverlapAfterFixedRow(row, overlap = getOverlapBelow(row), automatic = false) {
+    function splitOverlapAfterFixedRow(row) {
+      const overlap = getOverlapBelow(row);
       if (!overlap || overlap.full) return;
       let lastFixed = overlap.next;
       while (lastFixed.nextElementSibling && !lastFixed.nextElementSibling.dataset.groupId &&
@@ -2728,7 +2729,7 @@
       const start = dateTimeToDate(row.querySelector(".start-date").value, row.querySelector(".start-time").value);
       const resume = dateTimeToDate(lastFixed.querySelector(".end-date").value, lastFixed.querySelector(".end-time").value);
       if (!start || overlap.cut < start || !resume || resume < overlap.cut) {
-        if (!automatic) alert("分割するには、元のタスクと下の非同期タスクの開始・終了日時を確認してください。非同期タスクの開始は元のタスクの開始以降にしてください。");
+        alert("分割するには、元のタスクと下の非同期タスクの開始・終了日時を確認してください。非同期タスクの開始は元のタスクの開始以降にしてください。");
         return;
       }
       const source = readRowDataFromElement(row);
@@ -2747,8 +2748,7 @@
         status: STATUS_TODO, sync: true, insertPosition: false }, lastFixed);
       refreshSyncCheckboxState();
       applySyncFromIndex(getRows().indexOf(added) + 1);
-      if (!automatic) saveAll();
-      return true;
+      saveAll();
     }
 
     function removeZeroMinuteTodoTasks() {
@@ -2780,9 +2780,7 @@
         const adjusted = getRows().some(row => {
           const overlap = overlaps.get(row);
           if (!overlap || !row.querySelector(".sync-check").checked) return false;
-          return overlap.full
-            ? moveOverlapAfterFixedRows(row, overlap, true)
-            : splitOverlapAfterFixedRow(row, overlap, true);
+          return moveOverlapAfterFixedRows(row, overlap, true);
         });
         if (!adjusted) break;
       }
